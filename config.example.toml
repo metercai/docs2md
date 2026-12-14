@@ -1,0 +1,91 @@
+# docs2md configuration — every field is optional; the defaults run.
+#
+# Only what depends on the DEPLOYMENT lives here: where the weights are, where
+# the VLM is, how many pages to work on at once, how to render, how to write.
+# The quality switches are constants (src/tuning.rs) — each one is the value
+# that measured best on the two benchmarks, and exposing them only produced
+# combinations nobody had measured. See docs/config.md.
+
+# ── L0: native PDF extraction (pdf-inspector, no models) ────────────────
+[l0]
+# Render DPI for pages that need OCR (and for the optional --blocks relabel).
+# 200 is the benchmark protocol; raise it for small-print scans at a cost in
+# time and memory.
+dpi = 200
+# Cap on the rendered long edge, in pixels. Keeps an oversized page (a plot, a
+# poster) from allocating gigabytes.
+max_render_side = 4096
+
+# ── L1: the embedded Indra OCR pipeline (ONNX on rten) ──────────────────
+[l1]
+# Directory with the 29 Indra model files (meta.json, 3 lm*.npz, 20 *.onnx,
+# 5 *.json heads). When unset, the embedded blobs are used (build with
+# `embed-models`, the default). A thin build
+# (`--no-default-features --features indra`) has no blobs and REQUIRES this
+# (or `--models-dir`).
+# indra_model_dir = "/path/to/models/indra"
+# External PP-DocLayout ONNX (the ~130 MB layout model is NOT embedded, and is
+# over GitHub's 100 MB single-file limit, so it is fetched separately).
+# Used ONLY by the optional `--blocks` L0 relabel: it never takes part in tier
+# routing. When unset, the relabel is skipped.
+# layout_model = "/path/to/DocOCR/pp_doclayout_plus_l.onnx"
+# Layout detector input size (long edge, pixels).
+layout_target_size = 800
+
+# ── L2: the VLM service (an OpenAI-compatible llama-server, e.g. docs2md-l2d)
+#    [l2] holds both the connection settings and the two criteria that decide
+#    when a page is worth a VLM call. With no base_url the whole tier is inert:
+#    pages keep their local reading and are annotated.
+[l2]
+# Endpoint. Also settable per call: `--vlm-url http://127.0.0.1:8080`.
+# base_url = "http://127.0.0.1:8080"
+# Model name in the chat-completion body — only needed when the server serves
+# several models; the endpoint is all a caller should have to know.
+# model = "docs2md"
+# Bearer token, for an endpoint that requires auth
+# (`Authorization: Bearer <token>`). Also settable per call: --vlm-token.
+# Prefer the flag or chmod 600 on this file; the value is never logged.
+# token = "..."
+# Prompt prefix sent before the page image.
+prompt = "OCR:"
+max_tokens = 4096
+timeout_secs = 120
+# Probe {base_url}/health at startup; on failure L2 is treated as unavailable
+# (local fallback) instead of failing every page. While llama-server is still
+# loading the model it answers 503 — that is waited on, not treated as down.
+health_check = true
+# Seconds to keep probing /health through the 503 "Loading model" window.
+health_wait_secs = 30
+# A local reading below this many characters goes to the VLM (an empty page
+# hits here, covering the mean-confidence-of-an-empty-page = 1.0 trap).
+min_chars = 30
+# A local reading whose mean line confidence is below this goes to the VLM.
+hard = 0.5
+
+# ── Route: page-level parallelism + the serial metric chain ─────────────
+[route]
+# Worker threads for the page loop. Each worker owns a fresh engine (its own
+# copy of the weights), so MEMORY SCALES WITH THIS: measured 1.07 GB at 1
+# worker, 2.44 GB at 4, 3.06 GB at 8 on a 20-page mixed document, where the
+# same document took 20.3 s / 13.0 s / 11.5 s. 8 is the default; lower it to
+# fit a memory budget.
+parallel_threads = 8
+
+# The chain runs inside the Indra pipeline and stops the page early when the
+# reading is already too poor to assemble — a stopped page is PARTIAL by
+# construction, which is what sends it to the VLM (when one is configured).
+[route.chain]
+# [det] fewer line boxes than this => a near-image page.
+det_min_lines = 3
+# [rec] mean line conf below this => the reading is unreliable.
+rec_hard_conf = 0.5
+# [assemble] output characters below this => almost nothing was read.
+min_chars = 60
+
+# ── Output ──────────────────────────────────────────────────────────────
+[output]
+# Emit a <!-- page:N --> marker before each needs-ocr page (`--no-markers`
+# overrides it).
+page_markers = true
+# Print the provenance/quality summary to stderr at the end.
+summary = true

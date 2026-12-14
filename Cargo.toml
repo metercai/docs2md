@@ -1,0 +1,88 @@
+[workspace]
+members = [".", "crates/ocr", "services/docs2md-l2d"]
+resolver = "2"
+
+[package]
+name = "docs2md"
+version = "0.4.1"
+edition = "2021"
+description = "Documents → Markdown, one binary: PDF via L0 native text / L1 embedded Indra OCR / L2 VLM, plus Word, PowerPoint, Excel, OpenDocument, RTF, EPUB and CSV via the vendored anydoc front end."
+license = "MIT"
+repository = "https://github.com/metercai/docs2md"
+keywords = ["pdf", "docx", "markdown", "ocr", "vlm"]
+categories = ["command-line-utilities", "parsing"]
+
+[lib]
+name = "docs2md"
+path = "src/lib.rs"
+
+[[bin]]
+name = "docs2md"
+path = "src/main.rs"
+
+[dependencies]
+# Multi-format front end (docx/doc/odt/odp/ods/rtf/epub/xlsx/xls/xlsb/csv -> GFM),
+# vendored under vendor/anydoc with the PDF frontend removed (see PATCHES.md).
+anydoc = { path = "vendor/anydoc" }
+# The vendored rusto core supplies the layout model runtime (`rusto::layout`)
+# the optional --blocks relabel uses. No PP-OCRv6 weights are embedded any
+# more: the recognizer left the routing path with the VLM tier.
+docs2md-ocr = { path = "crates/ocr", default-features = false }
+# Base (S2): routing (detect_pdf_type_mem) + L0 extraction + positioned text.
+# No `vision`/`render-pdfium` feature: pdf-inspector's `vision` feature is a
+# build bug in every published version (1.17.0-1.25.2) — fusion.rs imports
+# `complete_table_markdown_from_items`, which is `#[cfg(feature = "ocr")]`,
+# so `vision` without `ocr` never compiles. Rendering goes directly through
+# firecrawl-pdfium (the same PDFium foundation PdfiumRenderer wraps).
+pdf-inspector = "1.27"
+# Rendering foundation (S2): PDFium via libloading. Runtime .so discovery:
+# $PDFIUM_LIB_PATH -> next to the executable -> ./target/pdfium -> system.
+firecrawl-pdfium = "0.1.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+toml = "0.8"
+ureq = { version = "2.12", default-features = false, features = ["json"] }
+thiserror = "1"
+# Indra (feature `indra`): rten inference for the embedded ONNX pipeline.
+rten = { version = "0.27.0", features = ["onnx_format", "rten_format"], optional = true }
+rten-tensor = { version = "0.27.0", optional = true }
+# Indra: lm.npz is a zip container of npy arrays (deflate).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+# Zero-risk per-element parallelism (skew angle search, per-line crops).
+# Already in the dependency tree via rten; added directly so the pool is a
+# declared dependency, not an accidental one.
+rayon = "1"
+
+[features]
+default = ["indra", "embed-models"]
+# Compile the model blobs (`include_bytes!`) into the binary — the single-file
+# build. Turn it OFF for the packaged release
+# (`--no-default-features --features indra`): the binary then carries no
+# weights (~110 MiB -> ~16 MB) and loads them from `[l1] indra_model_dir`
+# (models/indra), shipped next to the executable.
+embed-models = []
+# Per-page rten stage timing (det/script/rec/assemble + residual `other`)
+# on stderr, build-gated so the default release binary carries no probe
+# code (the size gate forbids probe bytes in the shipped build).
+stage-timing = []
+# The Indra L1 engine (port of the indra-ocr 1.1.2 pipeline): 8 ONNX models +
+# 3 n-gram LM tables embedded in the binary under assets/models/indra/.
+# ONNX INT64 tensors are imported as Int32 by rten 0.27 (onnx_loader.rs),
+# so the rec model's widths/ids/topi I/O is handled as i32.
+indra = ["dep:rten", "dep:rten-tensor", "dep:flate2"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 2
+strip = true
+
+# Vendored rten 0.27.0 (MIT/Apache-2.0, see vendor/rten/PATCHES.md): one
+# modification — conv_2d_pointwise runs per-item GEMMs as one batched call
+# so the thread pool parallelizes the batch (the upstream serial loop
+# oversubscribes the default 64-thread pool and runs ~3.4x slower than
+# single-threaded on small per-item GEMMs). Re-vendor + re-apply the patch
+# when upgrading rten.
+[patch.crates-io]
+rten = { path = "vendor/rten" }
