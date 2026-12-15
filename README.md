@@ -1,5 +1,7 @@
 # docs2md
 
+**English** | [简体中文](README.zh-CN.md)
+
 ## 1. Overview
 
 `docs2md` converts a document into GitHub-Flavored Markdown with one
